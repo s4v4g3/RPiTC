@@ -3,33 +3,33 @@ import os
 
 import six
 import json
+
+import yaml
+
 from dot_dict import DotDict
+from pydantic import BaseModel
 
-__all__ = ["PIDStateModel", "PID_STATE_DEFAULTS", "create_gauges", "update_gauges"]
-
-PID_STATE_DEFAULTS = {
-    "last_oven_temp": 0.0,
-    "avg_oven_temp": 0.0,
-    "output": 0,
-    "error_sum": 0.0,
-    "opt_probe_temps": {},
-}
+__all__ = ["PIDStateModel", "create_gauges", "update_gauges"]
 
 
 def create_gauges(gauge_class):
     gauges = {}
-    for key in PID_STATE_DEFAULTS:
-        if not isinstance(PID_STATE_DEFAULTS[key], dict):
-            gauges[key] = gauge_class(f"bbq_state_{key}", f"BBQ State value of {key}")
+    for key in [
+        "last_oven_temp",
+        "avg_oven_temp",
+        "output",
+        "error_sum",
+    ]:
+        gauges[key] = gauge_class(f"bbq_state_{key}", f"BBQ State value of {key}")
     return gauges
 
 
-def update_gauges(gauges, state_model):
+def update_gauges(gauges, state_model: "PIDStateModel"):
     for key in gauges:
-        gauges[key].set(state_model[key])
+        gauges[key].set(state_model.model_dump()[key])
 
 
-class PIDStateModel(DotDict):
+class PIDStateModel(BaseModel):
     """
     A wrapper for the JSON PID state
 
@@ -37,42 +37,32 @@ class PIDStateModel(DotDict):
     "dot" accessible dict, but also tries to provide documentation on some of the common keys provided in the JSON file.
     """
 
-    last_oven_temp = None  # type: float
+    last_oven_temp: float = 0.0
     """float: last oven temperature"""
 
-    avg_oven_temp = None  # type: float
+    avg_oven_temp: float = 0.0
     """float: avg oven temperature"""
 
-    output = None  # type: float
+    output: float = 0.0
     """float: PID output"""
 
-    p_term = None  # type: float
+    p_term: float = 0.0
     """float: proportional term"""
 
-    d_term = None  # type: float
+    d_term: float = 0.0
     """float: derivative term"""
 
-    i_term = None  # type: float
+    i_term: float = 0.0
     """float: integral term"""
 
-    error_sum = None  # type: float
+    error_sum: float = 0.0
     """float: sum of PID errors"""
 
-    opt_probe_temps = {}  # type: dict
+    opt_probe_temps: dict = {}
     """dict: optional probe temperatures - key=label, value=temperature"""
 
     @classmethod
-    def convert_json_data_to_model(cls, json_data, defaults=None):
-        if defaults is None:
-            defaults = PID_STATE_DEFAULTS
-        for default in defaults:
-            default_value = defaults[default]
-            if default not in json_data:
-                json_data[default] = default_value
-        return DotDict.convert_dict_to_dot_dict(json_data)
-
-    @classmethod
-    def convert_json_file_to_model(cls, json_fn, defaults=None):
+    def convert_yaml_file_to_model(cls, yaml_fn, defaults=None):
         """
         Given a JSON PID configuration model, returns an instance of this class representing that file.
 
@@ -85,7 +75,7 @@ class PIDStateModel(DotDict):
             PIDStateModel: The DUT configurations read from the JSON file.
         """
 
-        with open(json_fn, "r") as json_file:
-            json_data = json.load(json_file)
+        with open(yaml_fn, "r") as f:
+            cfg_data = yaml.safe_load(f)
 
-        return cls.convert_json_data_to_model(json_data, defaults)
+        return cls(**cfg_data)

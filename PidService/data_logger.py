@@ -2,9 +2,15 @@ import os
 import logging
 import logging.config
 import inspect
+from logging_loki import LokiQueueHandler
+from multiprocessing import Queue
 
 
-__all__ = ["LoggerMgr", "ConsoleColor"]
+__all__ = ["LoggerMgr", "ConsoleColor", "loki_handler_factory"]
+
+
+def loki_handler_factory(url, tags=None, auth=None, version=None) -> LokiQueueHandler:
+    return LokiQueueHandler(Queue(-1), url=url, tags=tags, auth=auth, version=version)
 
 
 class ConsoleColor:

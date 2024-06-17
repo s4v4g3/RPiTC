@@ -1,3 +1,5 @@
+import yaml
+
 from pid import PidController
 from pid_state_model import (
     PIDStateModel,
@@ -20,32 +22,14 @@ from data_logger import LoggerMgr, ConsoleColor
 from db_manager import DbManager
 import os
 import shutil
-from mqtt_client import MqttClient
+from mqtt_client import MqttClient, MqttMessage
 from prometheus_client import start_http_server, Gauge
-import requests
 import threading
+import asyncio
+import httpx
 
 state_gauges = create_state_gauges(Gauge)
 config_gauges = create_config_gauges(Gauge)
-
-
-def test_main():
-    pid_config = PIDConfigModel.convert_json_data_to_model({})
-    pid_state = PIDStateModel.convert_json_data_to_model({})
-    pid = PidController()
-    output_controller = MockOutputController()
-    oven_temp_provider = MockTempProvider()
-
-    for i in range(1, 100000):
-
-        pid.pid_loop(
-            1, pid_config, pid_state, oven_temp_provider, [], output_controller
-        )
-        if pid_state.output > 0:
-            oven_temp_provider.temp = oven_temp_provider.temp + 1
-        else:
-            oven_temp_provider.temp = oven_temp_provider.temp - 1
-        time.sleep(0.1)
 
 
 class SetPointUpdater:
@@ -53,42 +37,27 @@ class SetPointUpdater:
         self.entity = entity
         self.ha_token = ha_token
         self.set_point = 0
-        self.session = requests.Session()
+        self.session = httpx.AsyncClient(
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.ha_token}",
+            }
+        )
         self.ha_url = ha_url
-        self.auth_header = {"Authorization": f"Bearer {self.ha_token}"}
 
-    def start(self):
-        # not used
-        server_thread = threading.Thread(target=self.updater_thread)
-        server_thread.start()
-
-    def updater_thread(self):
-        # not used
-        while True:
-            try:
-                r = self.session.get(
-                    f"{self.ha_url}/api/states/{self.entity}",
-                    headers=self.auth_header,
-                )
-                new_set_point = int(float(r.json()["state"]))
-                self.set_point = new_set_point
-            except Exception as e:
-                LoggerMgr.warning(str(e))
-            time.sleep(15)
-
-    def update(self, set_point):
+    async def update(self, set_point):
         self.set_point = set_point
         try:
-            r = self.session.post(
+            r = await self.session.post(
                 f"{self.ha_url}/api/states/{self.entity}",
-                json={"state": float(set_point), "attributes": {"unit_of_measurement": "° F"}},
-                headers=self.auth_header,
+                json={
+                    "state": float(set_point),
+                    "attributes": {"unit_of_measurement": "° F"},
+                },
             )
+            r.raise_for_status()
         except Exception as e:
-                LoggerMgr.warning(str(e))
-
-
-
+            LoggerMgr.warning(str(e))
 
 
 class ServerApplication(object):
@@ -100,15 +69,16 @@ class ServerApplication(object):
         temp_provider_factory,
         output_controller_factory,
         pid_controller,
-        set_point_updater
+        set_point_updater,
+        enable_zmq: bool = False,
     ):
-        self.pid_state_model = PIDStateModel.convert_json_data_to_model({})
+        self.pid_state_model = PIDStateModel()
         self.config_file = config_file
         self.config_model = ConfigModel.load_from_file(self.config_file)
         self.config_model.save_to_file(self.config_file)
+
         self.set_point_updater = set_point_updater
-        for key in self.config_model.env_config:
-            os.environ[key] = self.config_model.env_config[key]
+
         LoggerMgr.configure(self.config_model.logging)
         self.oven_temp_provider = temp_provider_factory.CreateTempProvider(
             self.config_model.io_config.oven_temp_provider, "Oven"
@@ -117,7 +87,7 @@ class ServerApplication(object):
         for opt_temp_provider_entry in self.config_model.io_config.opt_temp_providers:
             self.opt_temp_providers.append(
                 temp_provider_factory.CreateTempProvider(
-                    opt_temp_provider_entry["type"], opt_temp_provider_entry["label"]
+                    opt_temp_provider_entry.type, opt_temp_provider_entry.label
                 )
             )
         self.output_controller = output_controller_factory.CreateOutputController(
@@ -128,20 +98,31 @@ class ServerApplication(object):
         self.pid_interval = 1.0
 
         # create zmq server
-        ctx = zmq.Context.instance()
-        self.socket = ctx.socket(zmq.REP)
-        self.socket.bind(self.config_model.io_config.server_address)
-        self.poller = zmq.Poller()
-        self.poller.register(self.socket, zmq.POLLIN)
+        self.enable_zmq = enable_zmq
+        if enable_zmq:
+            ctx = zmq.Context.instance()
+            self.socket = ctx.socket(zmq.REP)
+            self.socket.bind(self.config_model.io_config.server_address)
+            self.poller = zmq.Poller()
+            self.poller.register(self.socket, zmq.POLLIN)
 
         # db connector
         # self.db_engine = DbManager.create_db_engine()
 
-        self.mqtt_client = MqttClient("bbq/status", "mosquitto.savage.zone", 1883, subscribe_callback=self.on_mqtt_message)
-        self.mqtt_client.subscribe(self.MQTT_TOPIC_SET_TEMP)
-
+        self.mqtt_client = MqttClient(
+            "bbq/status",
+            "mosquitto.savage.zone",
+            1883,
+            subscriptions={self.MQTT_TOPIC_SET_TEMP: self.on_mqtt_message},
+        )
         self.pending_set_point = None
 
+    async def __aenter__(self):
+        await self.mqtt_client.__aenter__()
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.mqtt_client.__aexit__(exc_type, exc_val, exc_tb)
 
     def run_pid(self):
         self.pid.pid_iteration(
@@ -153,11 +134,36 @@ class ServerApplication(object):
             self.output_controller,
         )
 
-    def poll_message(self):
-        ready_sockets = dict(self.poller.poll(self.pid_interval * 1000))
-        if self.socket in ready_sockets:
-            return self.socket.recv_json()
+    def poll_zmq_message(self):
+        if self.enable_zmq:
+            ready_sockets = dict(self.poller.poll(int(self.pid_interval * 1000)))
+            if self.socket in ready_sockets:
+                return self.socket.recv_json()
         return None
+
+    def handle_zmq_request(self):
+        received_message = self.poll_zmq_message()
+        if received_message:
+            LoggerMgr.info(
+                "*** received message from client", color=ConsoleColor.OKBLUE
+            )
+            LoggerMgr.info(
+                "*** message = {}".format(received_message),
+                color=ConsoleColor.OKBLUE,
+            )
+            if "pid_config" in received_message:
+                self.apply_pid_config(received_message["pid_config"])
+            if "pid_state" in received_message:
+                self.apply_pid_state(received_message["pid_state"])
+        return received_message
+
+    def handle_zmq_response(self, message):
+        if message and self.enable_zmq:
+            # send reply with state
+            LoggerMgr.info(
+                "*** sending message back to client", color=ConsoleColor.OKBLUE
+            )
+            self.socket.send_json(self.pid_state_model.as_dict())
 
     def apply_logging_config(self, config_msg):
         if "logging" in config_msg:
@@ -181,7 +187,6 @@ class ServerApplication(object):
                 LoggerMgr.info("*** nothing to apply!", color=ConsoleColor.OKBLUE)
         except ValueError as e:
             LoggerMgr.warning("******** ValueError: {}".format(str(e)))
-            pass
 
     def apply_pid_config(self, pid_config_msg):
         new_pid_config = self.config_model.pid_config.copy()
@@ -198,10 +203,9 @@ class ServerApplication(object):
                 LoggerMgr.info("*** nothing to apply!", color=ConsoleColor.OKBLUE)
         except ValueError as e:
             LoggerMgr.warning("******** ValueError: {}".format(str(e)))
-            pass
 
-    def on_mqtt_message(self, message):
-        if message.topic == self.MQTT_TOPIC_SET_TEMP:
+    async def on_mqtt_message(self, message: MqttMessage):
+        if message.topic.value == self.MQTT_TOPIC_SET_TEMP:
             LoggerMgr.info(f"Message from {message.topic}: {message.payload}")
             try:
                 payload_str = message.payload.decode()
@@ -212,80 +216,74 @@ class ServerApplication(object):
             except ValueError as e:
                 LoggerMgr.warning(f"******** ValueError: {str(e)}")
 
-
-    def main_loop(self):
+    async def main_loop(self):
         LoggerMgr.info("Starting ServerApplication.main_loop()")
-        self.run_pid()
-        iteration = 0
-
-        while True:
-            stopwatch = Stopwatch()
-            received_message = self.poll_message()
-            if received_message:
-                LoggerMgr.info(
-                    "*** received message from client", color=ConsoleColor.OKBLUE
-                )
-                LoggerMgr.info(
-                    "*** message = {}".format(received_message),
-                    color=ConsoleColor.OKBLUE,
-                )
-                if "pid_config" in received_message:
-                    self.apply_pid_config(received_message["pid_config"])
-                if "pid_state" in received_message:
-                    self.apply_pid_state(received_message["pid_state"])
-
-            elapsed = stopwatch.elapsed()
-            if elapsed < self.pid_interval:
-                time.sleep(self.pid_interval - elapsed)
-
-            
-            force_publish = False
-            if self.pending_set_point is not None and self.pending_set_point != self.config_model.pid_config.set_point:
-                self.set_point_updater.update(self.pending_set_point)
-                pid_config = {"set_point": self.pending_set_point}
-                self.apply_pid_config(pid_config)
-                force_publish = True
-
+        async with self:
             self.run_pid()
+            iteration = 0
 
-            publish_interval = 10
-            if iteration % publish_interval == 0 or force_publish:
+            while True:
+                stopwatch = Stopwatch()
+                zmq_message = self.handle_zmq_request()
 
-                # publish state to MQTT
-                self.mqtt_client.publish(
-                    {
-                        **self.config_model.pid_config.as_dict(),
-                        **self.pid_state_model.as_dict(),
-                    }
-                )
+                elapsed = stopwatch.elapsed()
+                if elapsed < self.pid_interval:
+                    await asyncio.sleep(self.pid_interval - elapsed)
 
-                # update prometheus gauges
-                update_state_gauges(state_gauges, self.pid_state_model)
-                update_config_gauges(config_gauges, self.config_model.pid_config)
+                force_publish = False
+                if (
+                    self.pending_set_point is not None
+                    and self.pending_set_point != self.config_model.pid_config.set_point
+                ):
+                    await self.set_point_updater.update(self.pending_set_point)
+                    pid_config = {"set_point": self.pending_set_point}
+                    self.apply_pid_config(pid_config)
+                    force_publish = True
 
-            iteration += 1
+                self.run_pid()
 
-            if received_message is not None:
-                # send reply with state
-                LoggerMgr.info(
-                    "*** sending message back to client", color=ConsoleColor.OKBLUE
-                )
-                self.socket.send_json(self.pid_state_model.as_dict())
+                publish_interval = 10
+                if iteration % publish_interval == 0 or force_publish:
+
+                    # publish state to MQTT
+                    await self.mqtt_client.publish(
+                        {
+                            **self.config_model.pid_config.model_dump(),
+                            **self.pid_state_model.model_dump(),
+                        }
+                    )
+
+                    # update prometheus gauges
+                    update_state_gauges(state_gauges, self.pid_state_model)
+                    update_config_gauges(config_gauges, self.config_model.pid_config)
+
+                iteration += 1
+
+                if zmq_message is not None:
+                    self.handle_zmq_response(zmq_message)
 
 
 if __name__ == "__main__":
-    config_dir = "/config"
-    config_file = config_path = "config.json"
-    if os.path.isdir(config_dir):
-        config_path = os.path.join(config_dir, config_file)
-        if not os.path.isfile(config_path):
+    import pathlib
+    from config_model import AppSettings
+    import sys
+
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
+    config_path = pathlib.Path(__file__).parent / "config.yaml"
+    config_dir = pathlib.Path(__file__).parent / "/config"
+    config_file = config_path.name
+    if config_dir.exists() and config_dir.is_dir():
+        config_path = config_dir / config_file
+        if not config_path.exists():
             shutil.copyfile(config_file, config_path)
 
-    ha_url = os.environ.get("HA_URL", "https://homeassistant.savage.zone")
-    ha_token = os.environ["HA_TOKEN"]
-    ha_entity = os.environ.get("HA_SETPOINT_ENTITY", "input_number.bbq_temperature_set_point")
-    set_point_updater = SetPointUpdater(ha_entity, ha_url, ha_token)
-    
+    app_settings = AppSettings()
+    set_point_updater = SetPointUpdater(
+        app_settings.HA_SETPOINT_ENTITY, app_settings.HA_URL, app_settings.HA_TOKEN
+    )
+
     start_http_server(9009)
 
     app = ServerApplication(
@@ -293,6 +291,7 @@ if __name__ == "__main__":
         get_temp_provider_factory(),
         get_output_controller_factory(),
         PidController(),
-        set_point_updater
+        set_point_updater,
     )
-    app.main_loop()
+
+    asyncio.run(app.main_loop())

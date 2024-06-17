@@ -1,0 +1,42 @@
+io_config:
+  opt_temp_providers:
+  - label: Food Probe 1
+    type: MockTempProvider
+  output_controller: RPiPWMOutputController
+  oven_temp_provider: RPiMAX6675TempProvider
+  server_address: tcp://*:12355
+logging:
+  disable_existing_loggers: true
+  formatters:
+    default:
+      datefmt: '%Y-%m-%d %H:%M:%S'
+      format: '%(asctime)s - %(levelname)s - %(message)s'
+  handlers:
+    console:
+      class: logging.StreamHandler
+      formatter: default
+      level: DEBUG
+      stream: ext://sys.stdout
+    loki:
+      (): data_logger.loki_handler_factory
+      formatter: default
+      level: DEBUG
+      tags:
+        application: PidService-2
+      url: https://loki.savage.zone/loki/api/v1/push
+      version: '1'
+  loggers:
+    ? ''
+    : handlers:
+      - console
+      - loki
+      level: DEBUG
+  version: 1
+pid_config:
+  kb: 0.0
+  kd: 1.0
+  ki: 0.005
+  kp: 5.0
+  max_output: 100.0
+  set_point: 0
+  smooth_coeff: 0.05

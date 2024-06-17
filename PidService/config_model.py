@@ -1,10 +1,81 @@
 import json
 from dot_dict import DotDict
-from pid_state_model import PIDStateModel, PID_STATE_DEFAULTS
-from pid_config_model import PIDConfigModel, PID_CONFIG_DEFAULTS
+import yaml
+from pid_config_model import PIDConfigModel
 import os
+from typing import List, Dict
+import pathlib
+from pydantic import BaseModel
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from dotenv import load_dotenv
 
-__all__ = ["ConfigModel", "CONFIG_DEFAULTS"]
+
+__all__ = ["ConfigModel", "CONFIG_DEFAULTS", "AppSettings"]
+
+_ = load_dotenv()
+
+
+class AppSettings(BaseSettings):
+    HA_URL: str = "https://homeassistant.savage.zone"
+    HA_TOKEN: str
+    HA_SETPOINT_ENTITY: str = "input_number.bbq_temperature_set_point"
+    PIGPIO_ADDR: str = "pibbq.savage.zone"
+    PIGPIO_PORT: int = 8888
+    TZ: str = "America/Chicago"
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+
+
+class TempProviderModel(BaseModel):
+    label: str
+    type: str
+
+
+class IOConfigModel(BaseModel):
+    server_address: str = "tcp://*:12355"
+    """str: server address"""
+
+    oven_temp_provider: str = "MockTempProvider"
+    """str: oven temperature provider class"""
+
+    output_controller: str = "MockOutputController"
+    """str: output controller class"""
+
+    opt_temp_providers: List[TempProviderModel] = []
+    """list[TempProviderModel]: optional temp providers """
+
+
+class ConfigModel(BaseModel):
+    pid_config: PIDConfigModel
+    """PIDConfigModel: PID Config"""
+
+    io_config: IOConfigModel
+    """IOConfigModel: io configuration"""
+
+    logging: dict
+
+    @classmethod
+    def load_from_file(cls, yaml_fn) -> "ConfigModel":
+        """
+
+        Args:
+            yaml_fn:
+
+        Returns:
+            ConfigModel: The configuration read from the YAML file.
+        """
+        with open(yaml_fn, "r") as yaml_file:
+            yaml_data = yaml.safe_load(yaml_file)
+        return cls(**yaml_data)
+
+    def save_to_file(self, yaml_fn):
+        """
+
+        Args:
+            yaml_fn:
+        """
+        with open(yaml_fn, "w") as yaml_file:
+            yaml.dump(self.model_dump(), yaml_file)
+
 
 CONFIG_DEFAULTS = {
     "pid_config": {},
@@ -44,7 +115,7 @@ CONFIG_DEFAULTS = {
 }
 
 
-class IOConfigModel(DotDict):
+class IOConfigModel1(DotDict):
     server_address = None  # type: str
     """str: server address"""
 
@@ -58,7 +129,7 @@ class IOConfigModel(DotDict):
     """list[(str,str)]: optional temp providers (list of tuple with provider class and label)"""
 
 
-class ConfigModel(DotDict):
+class ConfigModel1(DotDict):
     env_config = None  # type: dict
     """dict: Environment Config"""
 

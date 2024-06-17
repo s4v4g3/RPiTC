@@ -1,36 +1,25 @@
 import copy
 import os
-
 import six
 import json
-from dot_dict import DotDict
+from pydantic import BaseModel
 
-__all__ = ["PIDConfigModel", "PID_CONFIG_DEFAULTS", "create_gauges", "update_gauges"]
-
-PID_CONFIG_DEFAULTS = {
-    "set_point": 225,
-    "kb": 0.0,
-    "kp": 5.0,
-    "ki": 0.005,
-    "kd": 1.0,
-    "smooth_coeff": (1.0 / 20.0),
-    "max_output": 100.0,
-}
+__all__ = ["PIDConfigModel", "create_gauges", "update_gauges"]
 
 
 def create_gauges(gauge_class):
     gauges = {}
-    for key in PID_CONFIG_DEFAULTS:
+    for key in PIDConfigModel().model_dump().keys():
         gauges[key] = gauge_class(f"bbq_config_{key}", f"BBQ Config value of {key}")
     return gauges
 
 
-def update_gauges(gauges, config_model):
+def update_gauges(gauges, config_model: "PIDConfigModel"):
     for key in gauges:
-        gauges[key].set(config_model[key])
+        gauges[key].set(config_model.model_dump()[key])
 
 
-class PIDConfigModel(DotDict):
+class PIDConfigModel(BaseModel):
     """
     A wrapper for the JSON PID configuration.
 
@@ -38,31 +27,21 @@ class PIDConfigModel(DotDict):
     "dot" accessible dict, but also tries to provide documentation on some of the common keys provided in the JSON file.
     """
 
-    set_point = None  # type: int
+    set_point: int = 225
     """int: PID set point"""
 
-    kb = None  # type: float
+    kb: float = 0.0
     """float: bias PID constant"""
-    kp = None  # type: float
+    kp: float = 5.0
     """float: proportional PID constant"""
-    ki = None  # type: float
+    ki: float = 0.005
     """float: integral PID constant"""
-    kd = None  # type: float
+    kd: float = 1.0
     """float: derivative PID constant"""
-    smooth_coeff = None  # type: float
+    smooth_coeff: float = 1.0 / 20.0
     """float: running average smoothing coefficient"""
-    max_output = None  # type: float
+    max_output: float = 100.0
     """float: maximum output"""
-
-    @classmethod
-    def convert_json_data_to_model(cls, json_data, defaults=None):
-        if defaults is None:
-            defaults = PID_CONFIG_DEFAULTS
-        for default in defaults:
-            default_value = defaults[default]
-            if default not in json_data:
-                json_data[default] = default_value
-        return DotDict.convert_dict_to_dot_dict(json_data)
 
     @classmethod
     def convert_json_file_to_model(cls, json_fn, defaults=None):
@@ -77,7 +56,8 @@ class PIDConfigModel(DotDict):
         Returns:
             PIDConfigModel: The PID configuration read from the JSON file.
         """
+        if defaults is None:
+            defaults = PID_CONFIG_DEFAULTS
         with open(json_fn, "r") as json_file:
             json_data = json.load(json_file)
-
-        return cls.convert_json_data_to_model(json_data, defaults)
+        return PIDConfigModel(**{**defaults, **json_data})

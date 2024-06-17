@@ -4,3 +4,4 @@ log.txt.*
 .idea/workspace.xml
 .idea/libraries/
 venv/
+.idea/sonarlint/

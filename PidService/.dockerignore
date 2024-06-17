@@ -4,4 +4,6 @@ __pycache__/
 log.txt
 log.txt.*
 start_docker_container.sh
+venv/
+.venv/
 
