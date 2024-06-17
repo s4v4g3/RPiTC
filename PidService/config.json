@@ -38,8 +38,7 @@
          "": {
             "level": "DEBUG",
             "handlers": [
-               "console",
-               "loki"
+               "console", "loki"
             ]
          }
       },

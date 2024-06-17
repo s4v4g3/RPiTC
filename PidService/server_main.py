@@ -49,27 +49,45 @@ def test_main():
 
 
 class SetPointUpdater:
-    def __init__(self, ha_token):
+    def __init__(self, entity, ha_url, ha_token):
+        self.entity = entity
         self.ha_token = ha_token
         self.set_point = 0
         self.session = requests.Session()
+        self.ha_url = ha_url
+        self.auth_header = {"Authorization": f"Bearer {self.ha_token}"}
 
     def start(self):
+        # not used
         server_thread = threading.Thread(target=self.updater_thread)
         server_thread.start()
 
     def updater_thread(self):
+        # not used
         while True:
             try:
                 r = self.session.get(
-                    "https://homeassistant.savage.zone/api/states/input_number.bbq_temperature_set_point",
-                    headers={"Authorization": f"Bearer {self.ha_token}"},
+                    f"{self.ha_url}/api/states/{self.entity}",
+                    headers=self.auth_header,
                 )
                 new_set_point = int(float(r.json()["state"]))
                 self.set_point = new_set_point
-            except BaseException as e:
+            except Exception as e:
                 LoggerMgr.warning(str(e))
             time.sleep(15)
+
+    def update(self, set_point):
+        self.set_point = set_point
+        try:
+            r = self.session.post(
+                f"{self.ha_url}/api/states/{self.entity}",
+                json={"state": float(set_point), "attributes": {"unit_of_measurement": "° F"}},
+                headers=self.auth_header,
+            )
+        except Exception as e:
+                LoggerMgr.warning(str(e))
+
+
 
 
 
@@ -82,11 +100,13 @@ class ServerApplication(object):
         temp_provider_factory,
         output_controller_factory,
         pid_controller,
+        set_point_updater
     ):
         self.pid_state_model = PIDStateModel.convert_json_data_to_model({})
         self.config_file = config_file
         self.config_model = ConfigModel.load_from_file(self.config_file)
         self.config_model.save_to_file(self.config_file)
+        self.set_point_updater = set_point_updater
         for key in self.config_model.env_config:
             os.environ[key] = self.config_model.env_config[key]
         LoggerMgr.configure(self.config_model.logging)
@@ -119,6 +139,8 @@ class ServerApplication(object):
 
         self.mqtt_client = MqttClient("bbq/status", "mosquitto.savage.zone", 1883, subscribe_callback=self.on_mqtt_message)
         self.mqtt_client.subscribe(self.MQTT_TOPIC_SET_TEMP)
+
+        self.pending_set_point = None
 
 
     def run_pid(self):
@@ -180,25 +202,21 @@ class ServerApplication(object):
 
     def on_mqtt_message(self, message):
         if message.topic == self.MQTT_TOPIC_SET_TEMP:
+            LoggerMgr.info(f"Message from {message.topic}: {message.payload}")
             try:
-                set_point = float(message.payload)
-                self.update_set_point(set_point)
+                payload_str = message.payload.decode()
+                LoggerMgr.info(f"Decoded payload: {payload_str}")
+                set_point = int(float(payload_str))
+                LoggerMgr.info(f"Set point: {set_point}")
+                self.pending_set_point = set_point
             except ValueError as e:
                 LoggerMgr.warning(f"******** ValueError: {str(e)}")
 
-
-    def update_set_point(self, new_set_point):
-        if new_set_point != self.config_model.pid_config.set_point:
-            pid_config = {"set_point": new_set_point}
-            self.apply_pid_config(pid_config)
 
     def main_loop(self):
         LoggerMgr.info("Starting ServerApplication.main_loop()")
         self.run_pid()
         iteration = 0
-        ha_token = os.environ["HA_TOKEN"]
-        set_point_updater = SetPointUpdater(ha_token)
-        set_point_updater.start()
 
         while True:
             stopwatch = Stopwatch()
@@ -220,12 +238,18 @@ class ServerApplication(object):
             if elapsed < self.pid_interval:
                 time.sleep(self.pid_interval - elapsed)
 
+            
+            force_publish = False
+            if self.pending_set_point is not None and self.pending_set_point != self.config_model.pid_config.set_point:
+                self.set_point_updater.update(self.pending_set_point)
+                pid_config = {"set_point": self.pending_set_point}
+                self.apply_pid_config(pid_config)
+                force_publish = True
+
             self.run_pid()
 
-            publish_interval = 5
-            if iteration % publish_interval == 0:
-                new_set_point = set_point_updater.set_point
-                self.update_set_point(new_set_point)
+            publish_interval = 10
+            if iteration % publish_interval == 0 or force_publish:
 
                 # publish state to MQTT
                 self.mqtt_client.publish(
@@ -257,6 +281,11 @@ if __name__ == "__main__":
         if not os.path.isfile(config_path):
             shutil.copyfile(config_file, config_path)
 
+    ha_url = os.environ.get("HA_URL", "https://homeassistant.savage.zone")
+    ha_token = os.environ["HA_TOKEN"]
+    ha_entity = os.environ.get("HA_SETPOINT_ENTITY", "input_number.bbq_temperature_set_point")
+    set_point_updater = SetPointUpdater(ha_entity, ha_url, ha_token)
+    
     start_http_server(9009)
 
     app = ServerApplication(
@@ -264,5 +293,6 @@ if __name__ == "__main__":
         get_temp_provider_factory(),
         get_output_controller_factory(),
         PidController(),
+        set_point_updater
     )
     app.main_loop()
