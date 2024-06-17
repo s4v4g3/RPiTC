@@ -11,6 +11,9 @@ class TempProviderBase(object):
     def read_temp(self):
         return 0
 
+    def close(self):
+        pass
+
 
 class MockTempProvider(TempProviderBase):
     def __init__(self, label="Oven"):
@@ -41,6 +44,9 @@ class RPiMAX6675TempProvider(TempProviderBase):
         # pi.spi_open(1, 1000000, 256) # CE1, 1Mbps, auxiliary SPI
         # pi.spi_open(2, 1000000, 256) # CE2, 1Mbps, auxiliary SPI
         self.sensor = self.pi.spi_open(0, 1000000, 0)
+
+    def close(self):
+        self.pi.stop()
 
     def read_temp(self):
         for i in range(0, 5):

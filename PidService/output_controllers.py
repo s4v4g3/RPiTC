@@ -5,7 +5,10 @@ __all__ = ["get_output_controller_factory", "MockOutputController"]
 
 class OutputControllerBase(object):
     def set_output(self, output):
-        pass
+        """ not implemented """
+
+    def close(self):
+        """ not implemented """
 
 
 class MockOutputController(OutputControllerBase):
@@ -34,6 +37,9 @@ class RPiPWMOutputController(OutputControllerBase):
             "RPiPWMOutputController: setting output = {}".format(self.output)
         )
         self.pi.set_PWM_dutycycle(self.pin, self.output)
+
+    def close(self):
+        self.pi.stop()
 
     def set_output(self, output):
         if output != self.output:

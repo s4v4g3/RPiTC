@@ -115,6 +115,10 @@ class ServerApplication(object):
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.mqtt_client.__aexit__(exc_type, exc_val, exc_tb)
+        self.oven_temp_provider.close()
+        for opt_temp_provider in self.opt_temp_providers:
+            opt_temp_provider.close()
+        self.output_controller.close()
 
     def run_pid(self):
         self.pid.pid_iteration(

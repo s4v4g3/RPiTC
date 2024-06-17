@@ -57,7 +57,25 @@ class PIDConfigModel(BaseModel):
             PIDConfigModel: The PID configuration read from the JSON file.
         """
         if defaults is None:
-            defaults = PID_CONFIG_DEFAULTS
+            defaults = {}
         with open(json_fn, "r") as json_file:
             json_data = json.load(json_file)
         return PIDConfigModel(**{**defaults, **json_data})
+
+    def apply(self, value_dict: dict):
+        """
+        Apply values from new_dict into self
+
+        Args:
+            values:
+
+        Returns:
+            True if anything was changed
+        """
+        anything_changed = False
+        for key, value in value_dict.items():
+            old_val = getattr(self, key)
+            if value != old_val:
+                setattr(self, key, value)
+                anything_changed = True
+        return anything_changed
