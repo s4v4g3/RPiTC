@@ -5,8 +5,6 @@ import six
 import json
 
 import yaml
-
-from dot_dict import DotDict
 from pydantic import BaseModel
 
 __all__ = ["PIDStateModel", "create_gauges", "update_gauges"]

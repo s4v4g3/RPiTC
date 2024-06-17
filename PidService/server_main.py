@@ -1,5 +1,3 @@
-import yaml
-
 from pid import PidController
 from pid_state_model import (
     PIDStateModel,
@@ -7,26 +5,20 @@ from pid_state_model import (
     update_gauges as update_state_gauges,
 )
 from pid_config_model import (
-    PIDConfigModel,
     create_gauges as create_config_gauges,
     update_gauges as update_config_gauges,
 )
 from config_model import ConfigModel
-from output_controllers import *
-from temp_providers import *
-import time
-import json
 import zmq
 from stopwatch import Stopwatch
 from data_logger import LoggerMgr, ConsoleColor
-from db_manager import DbManager
-import os
 import shutil
 from mqtt_client import MqttClient, MqttMessage
 from prometheus_client import start_http_server, Gauge
-import threading
 import asyncio
 import httpx
+from output_controllers import get_output_controller_factory
+from temp_providers import get_temp_provider_factory
 
 state_gauges = create_state_gauges(Gauge)
 config_gauges = create_config_gauges(Gauge)

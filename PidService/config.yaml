@@ -15,14 +15,14 @@ logging:
     console:
       class: logging.StreamHandler
       formatter: default
-      level: DEBUG
+      level: INFO
       stream: ext://sys.stdout
     loki:
       (): data_logger.loki_handler_factory
       formatter: default
       level: DEBUG
       tags:
-        application: PidService-2
+        application: PidService
       url: https://loki.savage.zone/loki/api/v1/push
       version: '1'
   loggers:
